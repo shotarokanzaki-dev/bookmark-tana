@@ -9,10 +9,11 @@ export function openUrl(item: Item) {
 }
 
 export function ItemCard({
-  item, read, onOpen, children,
+  item, read, liked, onOpen, children,
 }: {
   item: Item;
   read?: boolean;
+  liked?: boolean;
   onOpen?: () => void;
   children?: React.ReactNode;
 }) {
@@ -22,6 +23,7 @@ export function ItemCard({
     <article className={`card${read ? " read" : ""}`}>
       <div className="card-head">
         <span className={`badge ${item.source}`}>{SOURCE_LABEL[item.source]}</span>
+        {liked && <span className="badge liked">合う</span>}
         {read && <span className="badge read">読んだ</span>}
         <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{meta}</span>
       </div>

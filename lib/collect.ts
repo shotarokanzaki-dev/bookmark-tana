@@ -6,6 +6,7 @@ import { hostOf } from "./sources/util";
 import { selectForCategory, type Candidate, type MuteSet } from "./select";
 import { jstDate } from "./format";
 import { findEpisodeUrl, spotifyEnabled } from "./spotify";
+import { buildProfile, sourceKeyOf, type FeedbackRow } from "./tuning";
 
 type Category = {
   id: string;
@@ -132,10 +133,18 @@ export async function collect(opts: { userId?: string; now?: Date } = {}): Promi
   for (const c of categories) byUser.set(c.user_id, [...(byUser.get(c.user_id) ?? []), c]);
 
   for (const [userId, userCats] of byUser) {
-    const [{ data: muteRows }, { data: seenRows }] = await Promise.all([
+    const [{ data: muteRows }, { data: seenRows }, { data: fbRows }, { data: igRows }] = await Promise.all([
       db.from("mutes").select("kind,value").eq("user_id", userId),
       db.from("daily_items").select("item_id,category_id,delivered_on").eq("user_id", userId).gte("delivered_on", seenFrom),
+      db.from("feedback").select("verdict,category_id,items!inner(title,kind,source,url,site_name)").eq("user_id", userId)
+        .order("created_at", { ascending: false }).limit(2000),
+      db.from("tuning_ignores").select("kind,value,category_id").eq("user_id", userId),
     ]);
+    const feedback: FeedbackRow[] = (fbRows ?? []).map((r) => {
+      const it = r.items as unknown as { title: string; kind: string; source: string; url: string; site_name: string | null };
+      return { verdict: r.verdict as 1 | -1, category_id: r.category_id as string | null, title: it.title, sourceKey: sourceKeyOf(it) };
+    });
+    const ignores = (igRows ?? []) as { kind: "word" | "source"; value: string; category_id: string | null }[];
     const mutes: MuteSet = { sites: new Set(), shows: new Set() };
     for (const m of muteRows ?? []) (m.kind === "site" ? mutes.sites : mutes.shows).add(m.value);
     const seen = new Set((seenRows ?? []).map((r) => r.item_id as string));
@@ -168,7 +177,9 @@ export async function collect(opts: { userId?: string; now?: Date } = {}): Promi
         };
       });
 
-      const picked = selectForCategory(candidates, cat, seen, mutes, hostOf, now);
+      const keywords = [...cat.keywords, ...cat.note_hashtags];
+      const tuning = feedback.length ? buildProfile(feedback, cat.id, keywords, ignores) : undefined;
+      const picked = selectForCategory(candidates, cat, seen, mutes, hostOf, now, 7, tuning);
       if (!picked.length) continue;
       const { error } = await db.from("daily_items").upsert(
         picked.map((p) => ({ user_id: userId, category_id: cat.id, item_id: p.id, delivered_on: today })),

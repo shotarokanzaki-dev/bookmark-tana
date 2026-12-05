@@ -24,6 +24,10 @@ export default async function ReadPage() {
       .order("created_at"),
     supabase.from("shelf").select("item_id"),
   ]);
+  const ids = (daily ?? []).map((d) => (d.item as unknown as { id: string } | null)?.id).filter(Boolean) as string[];
+  const { data: fb } = ids.length
+    ? await supabase.from("feedback").select("item_id").eq("verdict", 1).in("item_id", ids)
+    : { data: [] as { item_id: string }[] };
 
   const entries = ((daily ?? []) as unknown as (Omit<DailyEntry, "item"> & { item: Item | null })[])
     .filter((d): d is DailyEntry => !!d.item);
@@ -46,6 +50,7 @@ export default async function ReadPage() {
         categories={(cats ?? []) as Category[]}
         entries={entries}
         shelfItemIds={(shelf ?? []).map((s) => s.item_id as string)}
+        likedItemIds={(fb ?? []).map((f) => f.item_id as string)}
       />
     </>
   );

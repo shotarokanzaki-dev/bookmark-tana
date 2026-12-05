@@ -2,23 +2,34 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { hideItem, markRead, setMute, toggleShelf } from "@/app/actions";
+import { markRead, setFeedback, setMute, toggleShelf } from "@/app/actions";
 import { ItemCard } from "@/components/ItemCard";
+import { SwipeCard } from "@/components/SwipeCard";
 import type { Category, DailyEntry } from "@/lib/types";
 
 type Toast = { text: string; undo: () => void } | null;
 
 export function ReadView({
-  categories, entries, shelfItemIds,
+  categories, entries, shelfItemIds, likedItemIds,
 }: {
   categories: Category[];
   entries: DailyEntry[];
   shelfItemIds: string[];
+  likedItemIds: string[];
 }) {
   const [active, setActive] = useState(categories[0]?.id ?? "");
   const [read, setRead] = useState(() => new Set(entries.filter((e) => e.read_at).map((e) => e.id)));
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [shelved, setShelved] = useState(() => new Set(shelfItemIds));
+  const [liked, setLiked] = useState(() => new Set(likedItemIds));
+  const [hint, setHint] = useState(false);
+  useEffect(() => {
+    try { setHint(localStorage.getItem("tana.swipeHint") !== "done"); } catch { setHint(true); }
+  }, []);
+  const closeHint = () => {
+    setHint(false);
+    try { localStorage.setItem("tana.swipeHint", "done"); } catch {}
+  };
   const [menu, setMenu] = useState<string | null>(null);
   const [toast, setToast] = useState<Toast>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -56,10 +67,34 @@ export function ReadView({
     });
   };
 
-  const hideOne = (e: DailyEntry) => {
+  const toggleLiked = (itemId: string, on: boolean) =>
+    setLiked((l) => { const n = new Set(l); if (on) n.add(itemId); else n.delete(itemId); return n; });
+
+  const like = (e: DailyEntry) => {
+    if (liked.has(e.item.id)) return;
+    toggleLiked(e.item.id, true);
+    void setFeedback(e.id, e.item.id, e.category_id, 1);
+    show({ text: "「合う」と覚えました", undo: () => { toggleLiked(e.item.id, false); void setFeedback(e.id, e.item.id, e.category_id, null); } });
+  };
+
+  const unlike = (e: DailyEntry) => {
+    toggleLiked(e.item.id, false);
+    void setFeedback(e.id, e.item.id, e.category_id, null);
+  };
+
+  const dislike = (e: DailyEntry) => {
+    const wasLiked = liked.has(e.item.id);
+    toggleLiked(e.item.id, false);
     hideLocal([e.id], true);
-    void hideItem(e.id, true);
-    show({ text: "この記事を隠しました", undo: () => { hideLocal([e.id], false); void hideItem(e.id, false); } });
+    void setFeedback(e.id, e.item.id, e.category_id, -1);
+    show({
+      text: "「合わない」と覚えました",
+      undo: () => {
+        hideLocal([e.id], false);
+        if (wasLiked) toggleLiked(e.item.id, true);
+        void setFeedback(e.id, e.item.id, e.category_id, wasLiked ? 1 : null);
+      },
+    });
   };
 
   const muteSource = (e: DailyEntry) => {
@@ -120,9 +155,16 @@ export function ReadView({
         </div>
       ) : (
         <>
+          {hint && (
+            <div className="hint" role="note">
+              <p>カードを<b>右へ</b>スワイプで「合う」、<b>左へ</b>で「合わない」。続けるほど、届く記事が好みに寄っていきます。</p>
+              <button onClick={closeHint} aria-label="閉じる">×</button>
+            </div>
+          )}
           <p className="remaining">{remaining ? `あと ${remaining} 本` : "このカテゴリは読み終わりました"}</p>
           {visible.map((e) => (
-            <ItemCard key={e.id} item={e.item} read={read.has(e.id)} onOpen={() => open(e.id)}>
+            <SwipeCard key={e.id} onLike={() => like(e)} onDislike={() => dislike(e)}>
+            <ItemCard item={e.item} read={read.has(e.id)} liked={liked.has(e.item.id)} onOpen={() => open(e.id)}>
               <button className="btn" aria-pressed={shelved.has(e.item.id)} onClick={() => shelf(e)}>
                 {shelved.has(e.item.id) ? "棚にあります" : "棚に置く"}
               </button>
@@ -135,13 +177,17 @@ export function ReadView({
                     <button role="menuitem" onClick={() => { setMenu(null); muteSource(e); }}>
                       {e.item.kind === "podcast" ? "この番組を表示しない" : e.item.source === "note" ? "この書き手を表示しない" : "このサイトを表示しない"}
                     </button>
-                    <button role="menuitem" onClick={() => { setMenu(null); hideOne(e); }}>
-                      この{e.item.kind === "podcast" ? "回" : "記事"}だけ隠す
-                    </button>
+                    {liked.has(e.item.id) ? (
+                      <button role="menuitem" onClick={() => { setMenu(null); unlike(e); }}>「合う」を取り消す</button>
+                    ) : (
+                      <button role="menuitem" onClick={() => { setMenu(null); like(e); }}>合う</button>
+                    )}
+                    <button role="menuitem" onClick={() => { setMenu(null); dislike(e); }}>合わない（消す）</button>
                   </div>
                 )}
               </div>
             </ItemCard>
+            </SwipeCard>
           ))}
         </>
       )}

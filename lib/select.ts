@@ -1,4 +1,5 @@
 import type { ItemKind } from "./sources/types";
+import { isRejectedSource, preferenceScore, type Profile } from "./tuning";
 
 /** カテゴリに配る候補を選ぶ純粋関数（DBに依存しない） */
 
@@ -45,11 +46,18 @@ export function isMuted(c: Candidate, mutes: MuteSet, host: (url: string) => str
   return !!h && mutes.sites.has(h);
 }
 
+/** 学習用の出どころキー（記事＝ドメイン、note＝書き手、ポッドキャスト＝番組） */
+export function candidateSourceKey(c: Candidate, host: (url: string) => string | null): string | null {
+  if (c.kind === "podcast" || c.siteName?.startsWith("note · ")) return c.siteName;
+  return host(c.url);
+}
+
 /**
  * 1カテゴリ分を選ぶ。
  * - 既に配ったもの（seen）、ミュート、除外キーワードを外す
  * - 新しい順に記事 article_count 本 / ポッドキャスト podcast_count 本
  * - 同じサイト・番組が並びすぎないよう1サイト2本まで
+ * - tuning（スワイプで学んだ好み）があれば、新しさ＋好みの点数で並べる
  */
 export function selectForCategory(
   candidates: Candidate[],
@@ -59,6 +67,7 @@ export function selectForCategory(
   host: (url: string) => string | null,
   now = new Date(),
   maxAgeDays = 7,
+  tuning?: Profile,
 ): Candidate[] {
   const cutoff = now.getTime() - maxAgeDays * 86_400_000;
   const uniq = new Map<string, Candidate>();
@@ -73,7 +82,16 @@ export function selectForCategory(
     .filter((c) => matchesKeywords(c, rule.keywords))
     .filter((c) => !hitsExclude(c, rule.exclude_keywords))
     .filter((c) => !isMuted(c, mutes, host))
-    .sort((a, b) => (b.publishedAt ?? "").localeCompare(a.publishedAt ?? ""));
+    .filter((c) => !isRejectedSource(tuning, candidateSourceKey(c, host)));
+
+  const span = maxAgeDays * 86_400_000;
+  const score = (c: Candidate) => {
+    const age = c.publishedAt ? now.getTime() - new Date(c.publishedAt).getTime() : span;
+    const fresh = 1 - Math.min(Math.max(age, 0), span) / span; // 0〜1
+    return fresh + preferenceScore(tuning, c.title, candidateSourceKey(c, host));
+  };
+  const scores = new Map(ok.map((c) => [c.id, score(c)]));
+  ok.sort((a, b) => scores.get(b.id)! - scores.get(a.id)! || (b.publishedAt ?? "").localeCompare(a.publishedAt ?? ""));
 
   const pick = (kind: ItemKind, n: number) => {
     const out: Candidate[] = [];

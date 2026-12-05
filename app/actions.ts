@@ -157,3 +157,46 @@ export async function finishOnboarding(picks: { key: string; keywords: string[] 
   const result = await collect({ userId: user.id });
   return { delivered: result.delivered };
 }
+
+/* ───────── スワイプ（合う / 合わない） ───────── */
+
+/** verdict: 1=合う, -1=合わない（一覧から消す）, null=取り消し */
+export async function setFeedback(dailyId: string, itemId: string, categoryId: string, verdict: 1 | -1 | null) {
+  const { supabase, user } = await requireUser();
+  if (verdict === null) {
+    await supabase.from("feedback").delete().eq("user_id", user.id).eq("item_id", itemId);
+  } else {
+    await supabase.from("feedback").upsert(
+      { user_id: user.id, item_id: itemId, category_id: categoryId, verdict },
+      { onConflict: "user_id,item_id" },
+    );
+  }
+  await supabase
+    .from("daily_items")
+    .update({ hidden_at: verdict === -1 ? new Date().toISOString() : null })
+    .eq("id", dailyId);
+}
+
+/** 学んだ言葉・出どころを学習から外す / 戻す */
+export async function setTuningIgnore(categoryId: string | null, kind: "word" | "source", value: string, ignored: boolean) {
+  const { supabase, user } = await requireUser();
+  if (ignored) {
+    await supabase.from("tuning_ignores").upsert(
+      { user_id: user.id, category_id: kind === "source" ? null : categoryId, kind, value },
+      { onConflict: "user_id,category_id,kind,value", ignoreDuplicates: true },
+    );
+  } else {
+    let q = supabase.from("tuning_ignores").delete().eq("user_id", user.id).eq("kind", kind).eq("value", value);
+    q = kind === "source" || !categoryId ? q.is("category_id", null) : q.eq("category_id", categoryId);
+    await q;
+  }
+  revalidatePath("/categories");
+}
+
+/** カテゴリの学習をまっさらにする */
+export async function resetTuning(categoryId: string) {
+  const { supabase, user } = await requireUser();
+  await supabase.from("feedback").delete().eq("user_id", user.id).eq("category_id", categoryId);
+  await supabase.from("tuning_ignores").delete().eq("user_id", user.id).eq("category_id", categoryId);
+  revalidatePath("/categories");
+}
