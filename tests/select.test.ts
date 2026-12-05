@@ -41,9 +41,9 @@ test("既読・除外・ミュート・古いものを外す", () => {
 
 test("同じサイトは2本まで、ハッシュタグ由来はキーワード不問", () => {
   const out = selectForCategory([
-    art("a", "PMF1", "https://same.com/1", 1),
-    art("b", "PMF2", "https://same.com/2", 2),
-    art("c", "PMF3", "https://same.com/3", 3),
+    art("a", "PMFその1", "https://same.com/1", 1),
+    art("b", "PMFその2", "https://same.com/2", 2),
+    art("c", "PMFその3", "https://same.com/3", 3),
     art("n", "創業の話", "https://note.com/u/n/1", 4, { viaHashtag: true }),
   ], { ...rule, article_count: 5 }, new Set(), noMutes, hostOf, now);
   assert.deepEqual(out.map((c) => c.id), ["a", "b", "n"]);
@@ -60,4 +60,14 @@ test("ポッドキャストは番組名だけの一致では拾わない", () =>
     pod("p2", "取締役会の運営について", "経営ラジオ", 2),
   ], { ...rule, keywords: ["取締役会"], podcast_count: 5 }, new Set(), noMutes, hostOf, now);
   assert.deepEqual(out.map((c) => c.id), ["p2"]);
+});
+
+test("海外（英語）の記事・番組は外す", () => {
+  const out = selectForCategory([
+    art("en", "PMF explained for founders", "https://techcrunch.com/1", 1),
+    pod("enp", "PMF and the AI market", "Tech Daily", 1),
+    art("ja", "PMFの見極め方", "https://a.jp/1", 2),
+    art("mix", "PMF", "https://b.jp/1", 3, { summary: "シード期に考えること" }),
+  ], { ...rule, article_count: 5, podcast_count: 5 }, new Set(), noMutes, hostOf, now);
+  assert.deepEqual(out.map((c) => c.id), ["ja", "mix"]);
 });

@@ -33,6 +33,11 @@ export function matchesKeywords(c: Candidate, keywords: string[]): boolean {
   return keywords.some((k) => k.trim() && hay.includes(norm(k.trim())));
 }
 
+/** 日本語の記事か（タイトルか説明に、かな・漢字が入っているか）。海外サイト・英語の番組を外す */
+export function isJapanese(c: Pick<Candidate, "title" | "summary">): boolean {
+  return /[\u3040-\u30FF\u4E00-\u9FFF]/.test(`${c.title} ${c.summary ?? ""}`);
+}
+
 export function hitsExclude(c: Candidate, excludes: string[]): boolean {
   const hay = norm(`${c.title} ${c.summary ?? ""}`);
   return excludes.some((k) => k.trim() && hay.includes(norm(k.trim())));
@@ -78,6 +83,7 @@ export function selectForCategory(
 
   const ok = [...uniq.values()]
     .filter((c) => !seen.has(c.id))
+    .filter(isJapanese)
     .filter((c) => !c.publishedAt || new Date(c.publishedAt).getTime() >= cutoff)
     .filter((c) => matchesKeywords(c, rule.keywords))
     .filter((c) => !hitsExclude(c, rule.exclude_keywords))
