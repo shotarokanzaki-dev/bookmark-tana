@@ -51,6 +51,7 @@ export default async function ReadPage() {
         entries={entries}
         shelfItemIds={(shelf ?? []).map((s) => s.item_id as string)}
         likedItemIds={(fb ?? []).map((f) => f.item_id as string)}
+        day={day}
       />
     </>
   );

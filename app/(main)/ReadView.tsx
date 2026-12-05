@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { markRead, setFeedback, setMute, toggleShelf } from "@/app/actions";
+import { fetchMore, markRead, setFeedback, setMute, toggleShelf } from "@/app/actions";
 import { ItemCard } from "@/components/ItemCard";
 import { SwipeCard } from "@/components/SwipeCard";
 import type { Category, DailyEntry } from "@/lib/types";
@@ -10,14 +10,31 @@ import type { Category, DailyEntry } from "@/lib/types";
 type Toast = { text: string; undo: () => void } | null;
 
 export function ReadView({
-  categories, entries, shelfItemIds, likedItemIds,
+  categories, entries: initialEntries, shelfItemIds, likedItemIds, day,
 }: {
   categories: Category[];
   entries: DailyEntry[];
+  day: string;
   shelfItemIds: string[];
   likedItemIds: string[];
 }) {
   const [active, setActive] = useState(categories[0]?.id ?? "");
+  const [entries, setEntries] = useState(initialEntries);
+  const [exhausted, setExhausted] = useState<Set<string>>(new Set());
+  const [loading, setLoading] = useState<Set<string>>(new Set());
+
+  /** 次の候補を足す（Tinder型）。尽きたらそのカテゴリは打ち止め */
+  const more = async (categoryId: string, n = 1) => {
+    if (exhausted.has(categoryId)) return;
+    setLoading((l) => new Set(l).add(categoryId));
+    try {
+      const added = await fetchMore(categoryId, day, n);
+      if (!added.length) setExhausted((x) => new Set(x).add(categoryId));
+      else setEntries((es) => [...es, ...added.filter((a) => !es.some((e) => e.id === a.id))]);
+    } finally {
+      setLoading((l) => { const m = new Set(l); m.delete(categoryId); return m; });
+    }
+  };
   const [read, setRead] = useState(() => new Set(entries.filter((e) => e.read_at).map((e) => e.id)));
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [shelved, setShelved] = useState(() => new Set(shelfItemIds));
@@ -51,7 +68,12 @@ export function ReadView({
     [entries, active, hidden],
   );
   const remaining = visible.filter((e) => !read.has(e.id)).length;
-  const allDone = entries.length > 0 && entries.every((e) => read.has(e.id) || hidden.has(e.id));
+
+  // 一覧が空になったら自動で次を出す
+  useEffect(() => {
+    if (active && visible.length === 0 && !exhausted.has(active) && !loading.has(active)) void more(active, 3);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, visible.length]);
 
   const open = (id: string) => {
     if (read.has(id)) return;
@@ -73,7 +95,7 @@ export function ReadView({
   const like = (e: DailyEntry) => {
     if (liked.has(e.item.id)) return;
     toggleLiked(e.item.id, true);
-    void setFeedback(e.id, e.item.id, e.category_id, 1);
+    void setFeedback(e.id, e.item.id, e.category_id, 1).then(() => more(e.category_id));
     show({ text: "「合う」と覚えました", undo: () => { toggleLiked(e.item.id, false); void setFeedback(e.id, e.item.id, e.category_id, null); } });
   };
 
@@ -86,7 +108,7 @@ export function ReadView({
     const wasLiked = liked.has(e.item.id);
     toggleLiked(e.item.id, false);
     hideLocal([e.id], true);
-    void setFeedback(e.id, e.item.id, e.category_id, -1);
+    void setFeedback(e.id, e.item.id, e.category_id, -1).then(() => more(e.category_id));
     show({
       text: "「合わない」と覚えました",
       undo: () => {
@@ -141,27 +163,25 @@ export function ReadView({
         ))}
       </div>
 
-      {allDone ? (
-        <div className="done">
-          <h2>今日はここまで</h2>
-          <p>また明日の朝に届きます。気になったものは棚にあります。</p>
-          <Link className="btn soft" href="/shelf">棚を見る</Link>
-        </div>
-      ) : visible.length === 0 ? (
-        <div className="done">
-          <h2>このカテゴリの今日の分はありません</h2>
-          <p>キーワードを足すと見つかりやすくなります。</p>
-          <Link className="btn soft" href={`/categories/${active}`}>キーワードを見直す</Link>
-        </div>
+      {visible.length === 0 ? (
+        loading.has(active) ? (
+          <div className="done"><div className="spinner" style={{ margin: "8px auto" }} /><p>次の候補を探しています</p></div>
+        ) : (
+          <div className="done">
+            <h2>このカテゴリの候補は出し切りました</h2>
+            <p>また明日の朝、新しい記事が届きます。キーワードを足すと候補が増えます。</p>
+            <Link className="btn soft" href={`/categories/${active}`}>キーワードを見直す</Link>
+          </div>
+        )
       ) : (
         <>
           {hint && (
             <div className="hint" role="note">
-              <p>カードを<b>右へ</b>スワイプで「合う」、<b>左へ</b>で「合わない」。続けるほど、届く記事が好みに寄っていきます。</p>
+              <p>カードを<b>右へ</b>スワイプで「合う」、<b>左へ</b>で「合わない」。スワイプするたびに次の候補が下に届き、だんだん好みに寄っていきます。</p>
               <button onClick={closeHint} aria-label="閉じる">×</button>
             </div>
           )}
-          <p className="remaining">{remaining ? `あと ${remaining} 本` : "このカテゴリは読み終わりました"}</p>
+          <p className="remaining">{remaining ? `未読 ${remaining} 本` : "このカテゴリは読み終わりました"}</p>
           {visible.map((e) => (
             <SwipeCard key={e.id} onLike={() => like(e)} onDislike={() => dislike(e)}>
             <ItemCard item={e.item} read={read.has(e.id)} liked={liked.has(e.item.id)} onOpen={() => open(e.id)}>
@@ -189,6 +209,15 @@ export function ReadView({
             </ItemCard>
             </SwipeCard>
           ))}
+          <div style={{ textAlign: "center", padding: "4px 0 16px" }}>
+            {exhausted.has(active) ? (
+              <p className="muted">このカテゴリの候補は出し切りました。また明日届きます。</p>
+            ) : (
+              <button className="btn soft" disabled={loading.has(active)} onClick={() => void more(active, 3)}>
+                {loading.has(active) ? "探しています…" : "次の候補を見る"}
+              </button>
+            )}
+          </div>
         </>
       )}
 

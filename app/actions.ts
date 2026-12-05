@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { collect } from "@/lib/collect";
+import { loadUserContext, pickForCategory, resolveSpotify } from "@/lib/pick";
 import { COUNT_OPTIONS, HOUR_OPTIONS, PRESETS } from "@/lib/format";
 import { createAdminClient, requireUser } from "@/lib/supabase/server";
 
@@ -200,4 +201,48 @@ export async function resetTuning(categoryId: string) {
   await supabase.from("feedback").delete().eq("user_id", user.id).eq("category_id", categoryId);
   await supabase.from("tuning_ignores").delete().eq("user_id", user.id).eq("category_id", categoryId);
   revalidatePath("/categories");
+}
+
+/* ───────── 次の候補（Tinder型：スワイプするたびに補充） ───────── */
+
+const ITEM_COLS = "id,url,kind,source,title,summary,site_name,published_at,duration_sec,spotify_url";
+
+/** カテゴリの次の候補を n 本、指定日の「読む」に足して返す。尽きたら空配列 */
+export async function fetchMore(categoryId: string, day: string, n = 1) {
+  const { user } = await requireUser();
+  const db = createAdminClient();
+  const now = new Date();
+  const { data: cat } = await db
+    .from("categories").select("id,user_id,keywords,note_hashtags,exclude_keywords,article_count,podcast_count")
+    .eq("id", categoryId).eq("user_id", user.id).maybeSingle();
+  if (!cat) return [];
+
+  const ctx = await loadUserContext(db, user.id, now);
+  // 記事・ポッドキャストのうち、このカテゴリで出すものだけから多めに選び、点数の高い順に n 本
+  const rule = {
+    ...cat,
+    article_count: cat.article_count > 0 ? n : 0,
+    podcast_count: cat.podcast_count > 0 ? n : 0,
+  };
+  const picked = await pickForCategory(db, ctx, cat, now, rule); // 記事 n 本 → ポッドキャスト n 本の順で返る
+  const arts = picked.filter((c) => c.kind === "article");
+  const pods = picked.filter((c) => c.kind === "podcast");
+  // 今日すでに出ている比率を見て、足りない方を優先（設定の本数比に近づける）
+  const { data: todays } = await db.from("daily_items").select("items!inner(kind)")
+    .eq("user_id", user.id).eq("category_id", cat.id).eq("delivered_on", day);
+  const podNow = (todays ?? []).filter((t) => (t.items as unknown as { kind: string }).kind === "podcast").length;
+  const wantPod = cat.podcast_count / Math.max(1, cat.article_count + cat.podcast_count);
+  const preferPod = podNow / Math.max(1, (todays ?? []).length) < wantPod;
+  const chosen = (preferPod ? [...pods, ...arts] : [...arts, ...pods]).slice(0, n);
+  if (!chosen.length) return [];
+
+  await resolveSpotify(db, chosen.map((c) => c.id));
+  const { data: inserted } = await db
+    .from("daily_items")
+    .upsert(
+      chosen.map((c) => ({ user_id: user.id, category_id: cat.id, item_id: c.id, delivered_on: day })),
+      { onConflict: "user_id,item_id,delivered_on", ignoreDuplicates: true },
+    )
+    .select(`id,category_id,read_at,item:items(${ITEM_COLS})`);
+  return (inserted ?? []) as unknown as import("@/lib/types").DailyEntry[];
 }

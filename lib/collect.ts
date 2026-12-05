@@ -2,13 +2,10 @@ import "server-only";
 import { createAdminClient } from "./supabase/server";
 import { feedSpecsFor, fetchFeed } from "./sources/feeds";
 import type { FeedKind, ParsedItem } from "./sources/types";
-import { hostOf } from "./sources/util";
-import { selectForCategory, type Candidate, type MuteSet } from "./select";
 import { jstDate } from "./format";
 import { findEpisodeUrl, spotifyEnabled } from "./spotify";
-import { buildProfile, sourceKeyOf, type FeedbackRow } from "./tuning";
 import { embedAll, embeddingEnabled, textForEmbedding, toVectorLiteral } from "./embed";
-import type { Semantic } from "./select";
+import { loadUserContext, pickForCategory } from "./pick";
 
 type Category = {
   id: string;
@@ -164,69 +161,16 @@ export async function collect(opts: { userId?: string; now?: Date } = {}): Promi
   }
 
   // 4. ユーザーごとに配る
-  const cutoff = new Date(now.getTime() - 7 * 86_400_000).toISOString();
-  const seenFrom = new Date(now.getTime() - 90 * 86_400_000).toISOString().slice(0, 10);
   const byUser = new Map<string, Category[]>();
   for (const c of categories) byUser.set(c.user_id, [...(byUser.get(c.user_id) ?? []), c]);
 
   for (const [userId, userCats] of byUser) {
-    const [{ data: muteRows }, { data: seenRows }, { data: fbRows }, { data: igRows }] = await Promise.all([
-      db.from("mutes").select("kind,value").eq("user_id", userId),
-      db.from("daily_items").select("item_id,category_id,delivered_on").eq("user_id", userId).gte("delivered_on", seenFrom),
-      db.from("feedback").select("verdict,category_id,items!inner(title,kind,source,url,site_name)").eq("user_id", userId)
-        .order("created_at", { ascending: false }).limit(2000),
-      db.from("tuning_ignores").select("kind,value,category_id").eq("user_id", userId),
-    ]);
-    const feedback: FeedbackRow[] = (fbRows ?? []).map((r) => {
-      const it = r.items as unknown as { title: string; kind: string; source: string; url: string; site_name: string | null };
-      return { verdict: r.verdict as 1 | -1, category_id: r.category_id as string | null, title: it.title, sourceKey: sourceKeyOf(it) };
-    });
-    const ignores = (igRows ?? []) as { kind: "word" | "source"; value: string; category_id: string | null }[];
-    const mutes: MuteSet = { sites: new Set(), shows: new Set() };
-    for (const m of muteRows ?? []) (m.kind === "site" ? mutes.sites : mutes.shows).add(m.value);
-    const seen = new Set((seenRows ?? []).map((r) => r.item_id as string));
-    const doneToday = new Set(
-      (seenRows ?? []).filter((r) => r.delivered_on === today).map((r) => r.category_id as string),
-    );
+    const ctx = await loadUserContext(db, userId, now);
+    const doneToday = new Set(ctx.seenRows.filter((r) => r.delivered_on === today).map((r) => r.category_id));
 
     for (const cat of userCats) {
       if (doneToday.has(cat.id)) continue; // 同じ日に二度配らない
-      const feedIds = feedIdsByCat.get(cat.id) ?? [];
-      if (!feedIds.length) continue;
-      const { data: rows } = await db
-        .from("feed_items")
-        .select("feed_id, items!inner(id,kind,title,summary,site_name,url,published_at)")
-        .in("feed_id", feedIds)
-        .gte("items.published_at", cutoff)
-        .limit(1000);
-
-      const noteFeeds = new Set(
-        [...feedByUrl.values()].filter((f) => f.kind === "note" && feedIds.includes(f.id)).map((f) => f.id),
-      );
-      const candidates: Candidate[] = (rows ?? []).map((r) => {
-        const it = r.items as unknown as {
-          id: string; kind: "article" | "podcast"; title: string; summary: string | null;
-          site_name: string | null; url: string; published_at: string | null;
-        };
-        return {
-          id: it.id, kind: it.kind, title: it.title, summary: it.summary, siteName: it.site_name,
-          url: it.url, publishedAt: it.published_at, viaHashtag: noteFeeds.has(r.feed_id as string),
-        };
-      });
-
-      const keywords = [...cat.keywords, ...cat.note_hashtags];
-      const tuning = feedback.length ? buildProfile(feedback, cat.id, keywords, ignores) : undefined;
-      let semantic: Semantic | undefined;
-      if (useEmbedding && candidates.length) {
-        const { data: sims } = await db.rpc("score_candidates", {
-          p_user: userId, p_category: cat.id, p_items: [...new Set(candidates.map((c) => c.id))],
-        });
-        if (sims?.length) {
-          semantic = new Map((sims as { item_id: string; intent_sim: number | null; like_sim: number | null; dislike_sim: number | null }[])
-            .map((r) => [r.item_id, { intent: r.intent_sim, like: r.like_sim, dislike: r.dislike_sim }]));
-        }
-      }
-      const picked = selectForCategory(candidates, cat, seen, mutes, hostOf, now, 7, tuning, semantic);
+      const picked = await pickForCategory(db, ctx, cat, now);
       if (!picked.length) continue;
       const { error } = await db.from("daily_items").upsert(
         picked.map((p) => ({ user_id: userId, category_id: cat.id, item_id: p.id, delivered_on: today })),
@@ -234,7 +178,7 @@ export async function collect(opts: { userId?: string; now?: Date } = {}): Promi
       );
       if (!error) {
         result.delivered += picked.length;
-        picked.forEach((p) => seen.add(p.id)); // 別カテゴリで同じ記事を重ねない
+        picked.forEach((p) => ctx.seen.add(p.id)); // 別カテゴリで同じ記事を重ねない
       }
     }
   }
@@ -267,6 +211,7 @@ export async function collect(opts: { userId?: string; now?: Date } = {}): Promi
   }
 
   // 6. 古い配信を掃除（未読は翌日消える仕様。履歴は重複防止のため90日だけ残す）
+  const seenFrom = new Date(now.getTime() - 90 * 86_400_000).toISOString().slice(0, 10);
   if (!opts.userId) {
     await db.from("daily_items").delete().lt("delivered_on", seenFrom);
     // 古い記事の埋め込みは消す（評価に使った記事のぶんは残す）
