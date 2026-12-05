@@ -2,16 +2,25 @@ const ENTITIES: Record<string, string> = {
   amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
 };
 
-/** HTMLタグを除き、実体参照を戻し、空白を詰める */
+export function decodeEntities(s: string): string {
+  return s
+    .replace(/&#(\d+);/g, (_, d) => safeChar(Number(d)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => safeChar(parseInt(h, 16)))
+    .replace(/&([a-z]+);/gi, (m, n) => ENTITIES[n.toLowerCase()] ?? m);
+}
+
+function safeChar(code: number): string {
+  try { return String.fromCodePoint(code); } catch { return ""; }
+}
+
+/** CDATA を外し、実体参照を戻してからタグを除き、空白を詰める */
 export function cleanText(input: unknown, max = 280): string | null {
   if (input == null) return null;
   let s = typeof input === "string" ? input : String((input as { "#text"?: unknown })["#text"] ?? input);
   s = s
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
+  s = decodeEntities(s)
     .replace(/<[^>]*>/g, " ")
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&([a-z]+);/gi, (m, n) => ENTITIES[n.toLowerCase()] ?? m)
     .replace(/\s+/g, " ")
     .trim();
   if (!s) return null;

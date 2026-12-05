@@ -51,3 +51,17 @@ test("Spotify検索URL・日付", () => {
   assert.equal(formatDuration(2460), "41分");
   assert.equal(formatDuration(5400), "1時間30分");
 });
+
+test("はてブ実データ形式（&#x..; だらけ）でも読める", () => {
+  const items = parseHatena(fx("hatena-real.rdf"));
+  assert.equal(items.length, 2);
+  assert.equal(items[0].title, "キオクシア、OpenAIショックに対抗 : 市況かぶ");
+  assert.equal(items[0].summary, "OpenAIのARR(年換算売上高)が急減速");
+  assert.equal(items[0].publishedAt, "2026-12-04T08:26:47.000Z");
+  assert.equal(items[1].url, "https://example.com/a?x=1");
+  assert.equal(items[1].summary, "太字 と本文");
+  // 上限1000を超える量の実体参照
+  const many = "&#x3042;".repeat(1500);
+  const big = fx("hatena-real.rdf").replace("<title>&#x8CC7;", `<title>${many}&#x8CC7;`);
+  assert.equal(parseHatena(big).length, 2);
+});

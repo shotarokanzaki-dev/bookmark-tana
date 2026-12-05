@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<rdf:RDF
+ xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+ xmlns="http://purl.org/rss/1.0/"
+ xmlns:content="http://purl.org/rss/1.0/modules/content/"
+ xmlns:dc="http://purl.org/dc/elements/1.1/"
+ xmlns:hatena="http://www.hatena.ne.jp/info/xmlns#"
+>
+<channel rdf:about="https://b.hatena.ne.jp/q/x?users=3&#x26;target=all">
+<title>&#x30BF;&#x30B0;</title>
+<link>https://b.hatena.ne.jp/q/x?users=3&#x26;target=all</link>
+</channel>
+<item rdf:about="https://kabumatome.doorblog.jp/archives/66033945.html">
+<title>&#x30AD;&#x30AA;&#x30AF;&#x30B7;&#x30A2;&#x3001;OpenAI&#x30B7;&#x30E7;&#x30C3;&#x30AF;&#x306B;&#x5BFE;&#x6297; : &#x5E02;&#x6CC1;&#x304B;&#x3076;</title>
+<link>https://kabumatome.doorblog.jp/archives/66033945.html</link>
+<description>OpenAI&#x306E;ARR(&#x5E74;&#x63DB;&#x7B97;&#x58F2;&#x4E0A;&#x9AD8;)&#x304C;&#x6025;&#x6E1B;&#x901F;</description>
+<dc:date>2026-12-04T08:26:47Z</dc:date>
+<hatena:bookmarkcount>5</hatena:bookmarkcount>
+<content:encoded>&#x3C;p&#x3E;&#x672C;&#x6587;&#x3C;/p&#x3E;</content:encoded>
+</item>
+<item rdf:about="https://example.com/a?x=1&#x26;utm_source=hb">
+<title>&#x8CC7;&#x91D1;&#x8ABF;&#x9054;</title>
+<link>https://example.com/a?x=1&#x26;utm_source=hb</link>
+<description>&#x3C;b&#x3E;&#x592A;&#x5B57;&#x3C;/b&#x3E;&#x3068;&#x672C;&#x6587;</description>
+<dc:date>2026-12-03T15:09:06Z</dc:date>
+</item>
+</rdf:RDF>

@@ -1,12 +1,13 @@
 import { XMLParser } from "fast-xml-parser";
 import type { FeedKind, FeedSpec, ParsedItem } from "./types";
-import { asArray, cleanText, hostOf, normalizeUrl, toIso } from "./util";
+import { asArray, cleanText, decodeEntities, hostOf, normalizeUrl, toIso } from "./util";
 
 /* ───────── URL を組み立てる ───────── */
 
 export function hatenaFeedUrl(keyword: string): string {
   // はてブのキーワード検索。sort=recent で新着順、users=3 で最低限の質を担保
-  return `https://b.hatena.ne.jp/q/${encodeURIComponent(keyword)}?mode=rss&sort=recent&users=3`;
+  // target=all でタイトル・本文・タグを横断（既定のタグ検索だと取りこぼしが多い）
+  return `https://b.hatena.ne.jp/q/${encodeURIComponent(keyword)}?mode=rss&sort=recent&users=3&target=all`;
 }
 
 export function noteFeedUrl(hashtag: string): string {
@@ -49,14 +50,20 @@ const xml = new XMLParser({
   attributeNamePrefix: "@",
   removeNSPrefix: true,
   textNodeName: "#text",
+  // はてブは日本語をすべて &#x30AD; 形式で送ってくるため、パーサーの実体展開上限（1000）に
+  // すぐ達する。展開は自前の decodeEntities に任せる
+  processEntities: false,
+  htmlEntities: false,
 });
+
+const linkOf = (v: unknown) => decodeEntities(String(v ?? "")).trim();
 
 /** はてブ検索 RSS（RSS 1.0 / RDF） */
 export function parseHatena(body: string): ParsedItem[] {
   const doc = xml.parse(body);
   const items = asArray(doc?.RDF?.item ?? doc?.rss?.channel?.item);
   return items.flatMap((it: Record<string, unknown>) => {
-    const url = normalizeUrl(String(it.link ?? it["@about"] ?? ""));
+    const url = normalizeUrl(linkOf(it.link ?? it["@about"]));
     const title = cleanText(it.title, 200);
     if (!url || !title) return [];
     return [{
@@ -66,7 +73,7 @@ export function parseHatena(body: string): ParsedItem[] {
       title,
       summary: cleanText(it.description),
       siteName: hostOf(url),
-      publishedAt: toIso(it.date ?? it.pubDate),
+      publishedAt: toIso(linkOf(it.date ?? it.pubDate)),
       durationSec: null,
     }];
   });
@@ -77,7 +84,7 @@ export function parseNote(body: string): ParsedItem[] {
   const doc = xml.parse(body);
   const items = asArray(doc?.rss?.channel?.item);
   return items.flatMap((it: Record<string, unknown>) => {
-    const url = normalizeUrl(String(it.link ?? ""));
+    const url = normalizeUrl(linkOf(it.link));
     const title = cleanText(it.title, 200);
     if (!url || !title) return [];
     const creator = cleanText(it.creatorName ?? it.creator, 60);
@@ -88,7 +95,7 @@ export function parseNote(body: string): ParsedItem[] {
       title,
       summary: cleanText(it.description),
       siteName: creator ? `note · ${creator}` : "note",
-      publishedAt: toIso(it.pubDate),
+      publishedAt: toIso(linkOf(it.pubDate)),
       durationSec: null,
     }];
   });
