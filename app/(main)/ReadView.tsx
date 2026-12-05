@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchMore, markRead, setFeedback, setMute, toggleShelf } from "@/app/actions";
 import { ItemCard } from "@/components/ItemCard";
 import { SwipeCard } from "@/components/SwipeCard";
+import { PullToRefresh } from "@/components/PullToRefresh";
 import type { Category, DailyEntry } from "@/lib/types";
 
 type Toast = { text: string; undo: () => void } | null;
@@ -25,12 +26,11 @@ export function ReadView({
 
   /** 次の候補を足す（Tinder型）。尽きたらそのカテゴリは打ち止め */
   const more = async (categoryId: string, n = 1) => {
-    if (exhausted.has(categoryId)) return;
     setLoading((l) => new Set(l).add(categoryId));
     try {
       const added = await fetchMore(categoryId, day, n);
-      if (!added.length) setExhausted((x) => new Set(x).add(categoryId));
-      else setEntries((es) => [...es, ...added.filter((a) => !es.some((e) => e.id === a.id))]);
+      setExhausted((x) => { const m = new Set(x); if (added.length) m.delete(categoryId); else m.add(categoryId); return m; });
+      if (added.length) setEntries((es) => [...added.filter((a) => !es.some((e) => e.id === a.id)), ...es]);
     } finally {
       setLoading((l) => { const m = new Set(l); m.delete(categoryId); return m; });
     }
@@ -69,11 +69,11 @@ export function ReadView({
   );
   const remaining = visible.filter((e) => !read.has(e.id)).length;
 
-  // 一覧が空になったら自動で次を出す
-  useEffect(() => {
-    if (active && visible.length === 0 && !exhausted.has(active) && !loading.has(active)) void more(active, 3);
+  // 新しい候補を探すのは「画面の上で下に引っ張ったとき」だけ
+  const refresh = useCallback(async () => {
+    if (active) await more(active, 3);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, visible.length]);
+  }, [active, day]);
 
   const open = (id: string) => {
     if (read.has(id)) return;
@@ -95,7 +95,7 @@ export function ReadView({
   const like = (e: DailyEntry) => {
     if (liked.has(e.item.id)) return;
     toggleLiked(e.item.id, true);
-    void setFeedback(e.id, e.item.id, e.category_id, 1).then(() => more(e.category_id));
+    void setFeedback(e.id, e.item.id, e.category_id, 1);
     show({ text: "「合う」と覚えました", undo: () => { toggleLiked(e.item.id, false); void setFeedback(e.id, e.item.id, e.category_id, null); } });
   };
 
@@ -108,7 +108,7 @@ export function ReadView({
     const wasLiked = liked.has(e.item.id);
     toggleLiked(e.item.id, false);
     hideLocal([e.id], true);
-    void setFeedback(e.id, e.item.id, e.category_id, -1).then(() => more(e.category_id));
+    void setFeedback(e.id, e.item.id, e.category_id, -1);
     show({
       text: "「合わない」と覚えました",
       undo: () => {
@@ -155,6 +155,7 @@ export function ReadView({
 
   return (
     <>
+      <PullToRefresh onRefresh={refresh} busy={loading.has(active)} />
       <div className="chips" role="tablist">
         {categories.map((c) => (
           <button key={c.id} className="chip" role="tab" aria-pressed={c.id === active} onClick={() => setActive(c.id)}>
@@ -164,20 +165,23 @@ export function ReadView({
       </div>
 
       {visible.length === 0 ? (
-        loading.has(active) ? (
-          <div className="done"><div className="spinner" style={{ margin: "8px auto" }} /><p>次の候補を探しています</p></div>
-        ) : (
+        loading.has(active) ? null : exhausted.has(active) ? (
           <div className="done">
             <h2>このカテゴリの候補は出し切りました</h2>
             <p>また明日の朝、新しい記事が届きます。キーワードを足すと候補が増えます。</p>
             <Link className="btn soft" href={`/categories/${active}`}>キーワードを見直す</Link>
+          </div>
+        ) : (
+          <div className="done">
+            <h2>このカテゴリはここまで</h2>
+            <p>画面のいちばん上で<b>下に引っ張る</b>と、好みに合わせて新しい候補を探します。</p>
           </div>
         )
       ) : (
         <>
           {hint && (
             <div className="hint" role="note">
-              <p>カードを<b>右へ</b>スワイプで「合う」、<b>左へ</b>で「合わない」。スワイプするたびに次の候補が下に届き、だんだん好みに寄っていきます。</p>
+              <p>カードを<b>右へ</b>スワイプで「合う」、<b>左へ</b>で「合わない」。画面の上で<b>下に引っ張る</b>と、学んだ好みで新しい候補を探します。</p>
               <button onClick={closeHint} aria-label="閉じる">×</button>
             </div>
           )}
@@ -209,15 +213,9 @@ export function ReadView({
             </ItemCard>
             </SwipeCard>
           ))}
-          <div style={{ textAlign: "center", padding: "4px 0 16px" }}>
-            {exhausted.has(active) ? (
-              <p className="muted">このカテゴリの候補は出し切りました。また明日届きます。</p>
-            ) : (
-              <button className="btn soft" disabled={loading.has(active)} onClick={() => void more(active, 3)}>
-                {loading.has(active) ? "探しています…" : "次の候補を見る"}
-              </button>
-            )}
-          </div>
+          {exhausted.has(active) && (
+            <p className="muted" style={{ textAlign: "center", padding: "4px 0 16px" }}>このカテゴリの候補は出し切りました。また明日届きます。</p>
+          )}
         </>
       )}
 
