@@ -27,7 +27,8 @@ const norm = (s: string) => s.normalize("NFKC").toLowerCase();
 
 export function matchesKeywords(c: Candidate, keywords: string[]): boolean {
   if (c.viaHashtag) return true;
-  const hay = norm(`${c.title} ${c.summary ?? ""} ${c.siteName ?? ""}`);
+  // ポッドキャストは番組名にキーワードが入っているだけの回を拾わないよう、タイトルと説明だけで判定
+  const hay = norm(c.kind === "podcast" ? `${c.title} ${c.summary ?? ""}` : `${c.title} ${c.summary ?? ""} ${c.siteName ?? ""}`);
   return keywords.some((k) => k.trim() && hay.includes(norm(k.trim())));
 }
 

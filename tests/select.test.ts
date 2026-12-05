@@ -53,3 +53,11 @@ test("0本設定なら出さない", () => {
   const out = selectForCategory([pod("p", "PMF", "番組", 1)], { ...rule, podcast_count: 0 }, new Set(), noMutes, hostOf, now);
   assert.equal(out.length, 0);
 });
+
+test("ポッドキャストは番組名だけの一致では拾わない", () => {
+  const out = selectForCategory([
+    pod("p1", "ネジの頭の話", "理系男の人生取締役会", 1),
+    pod("p2", "取締役会の運営について", "経営ラジオ", 2),
+  ], { ...rule, keywords: ["取締役会"], podcast_count: 5 }, new Set(), noMutes, hostOf, now);
+  assert.deepEqual(out.map((c) => c.id), ["p2"]);
+});
