@@ -1,11 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchMore, markRead, setFeedback, setMute, toggleShelf } from "@/app/actions";
 import { ItemCard } from "@/components/ItemCard";
 import { SwipeCard } from "@/components/SwipeCard";
-import { PullToRefresh } from "@/components/PullToRefresh";
 import type { Category, DailyEntry } from "@/lib/types";
 
 type Toast = { text: string; undo: () => void } | null;
@@ -69,11 +68,16 @@ export function ReadView({
   );
   const remaining = visible.filter((e) => !read.has(e.id)).length;
 
-  // 新しい候補を探すのは「画面の上で下に引っ張ったとき」だけ
-  const refresh = useCallback(async () => {
-    if (active) await more(active, 3);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, day]);
+  // 新しい候補を探すのは「新しい候補」ボタンを押したときだけ
+  const busy = loading.has(active);
+  const refreshButton = (
+    <button className={`btn soft refresh${busy ? " busy" : ""}`} disabled={busy} onClick={() => void more(active, 3)}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" />
+      </svg>
+      {busy ? "探しています…" : "新しい候補"}
+    </button>
+  );
 
   const open = (id: string) => {
     if (read.has(id)) return;
@@ -155,7 +159,6 @@ export function ReadView({
 
   return (
     <>
-      <PullToRefresh onRefresh={refresh} busy={loading.has(active)} />
       <div className="chips" role="tablist">
         {categories.map((c) => (
           <button key={c.id} className="chip" role="tab" aria-pressed={c.id === active} onClick={() => setActive(c.id)}>
@@ -165,7 +168,7 @@ export function ReadView({
       </div>
 
       {visible.length === 0 ? (
-        loading.has(active) ? null : exhausted.has(active) ? (
+        exhausted.has(active) ? (
           <div className="done">
             <h2>このカテゴリの候補は出し切りました</h2>
             <p>また明日の朝、新しい記事が届きます。キーワードを足すと候補が増えます。</p>
@@ -174,18 +177,22 @@ export function ReadView({
         ) : (
           <div className="done">
             <h2>このカテゴリはここまで</h2>
-            <p>画面のいちばん上で<b>下に引っ張る</b>と、好みに合わせて新しい候補を探します。</p>
+            <p>「新しい候補」を押すと、学んだ好みで次の記事を探します。</p>
+            {refreshButton}
           </div>
         )
       ) : (
         <>
           {hint && (
             <div className="hint" role="note">
-              <p>カードを<b>右へ</b>スワイプで「合う」、<b>左へ</b>で「合わない」。画面の上で<b>下に引っ張る</b>と、学んだ好みで新しい候補を探します。</p>
+              <p>カードを<b>右へ</b>スワイプで「合う」、<b>左へ</b>で「合わない」。「新しい候補」を押すと、学んだ好みで次の記事を探します。</p>
               <button onClick={closeHint} aria-label="閉じる">×</button>
             </div>
           )}
-          <p className="remaining">{remaining ? `未読 ${remaining} 本` : "このカテゴリは読み終わりました"}</p>
+          <div className="list-head">
+            <p className="remaining">{remaining ? `未読 ${remaining} 本` : "このカテゴリは読み終わりました"}</p>
+            {!exhausted.has(active) && refreshButton}
+          </div>
           {visible.map((e) => (
             <SwipeCard key={e.id} onLike={() => like(e)} onDislike={() => dislike(e)}>
             <ItemCard item={e.item} read={read.has(e.id)} liked={liked.has(e.item.id)} onOpen={() => open(e.id)}>

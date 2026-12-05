@@ -17,7 +17,6 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
 body {
-  overscroll-behavior-y: contain; /* ブラウザの「引っ張って再読み込み」を止め、アプリの引っ張って更新を使う */
   background: var(--bg);
   color: var(--ink);
   font-family: "Zen Maru Gothic", "Hiragino Maru Gothic ProN", "Hiragino Sans", system-ui, sans-serif;
@@ -136,7 +135,9 @@ button { cursor: pointer; }
 .learned { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 12px; }
 .learned .tag.neg { background: #FDECEA; color: #B42318; }
 
-/* 引っ張って更新 */
-.ptr { overflow: hidden; display: flex; align-items: flex-end; justify-content: center; transition: height .18s ease-out; }
-.ptr-label { display: inline-flex; align-items: center; gap: 8px; color: var(--sub); font-size: 13px; padding-bottom: 10px; }
-.ptr-spin { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--accent-light); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+/* 新しい候補ボタン */
+.list-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 2px 10px; }
+.list-head .remaining { margin: 0; }
+.refresh { min-height: 34px; padding: 0 12px; font-size: 13px; }
+.refresh svg { width: 15px; height: 15px; }
+.refresh.busy svg { animation: spin .8s linear infinite; }
