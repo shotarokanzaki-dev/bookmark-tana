@@ -74,7 +74,8 @@ export async function saveCategory(formData: FormData) {
   };
   let categoryId = id;
   if (id) {
-    await supabase.from("categories").update(row).eq("id", id);
+    // キーワードが変わったら意図の埋め込みを作り直す
+    await supabase.from("categories").update({ ...row, intent_embedding: null }).eq("id", id);
   } else {
     const { count } = await supabase.from("categories").select("id", { count: "exact", head: true });
     const { data } = await supabase

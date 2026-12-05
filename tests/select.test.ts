@@ -71,3 +71,11 @@ test("海外（英語）の記事・番組は外す", () => {
   ], { ...rule, article_count: 5, podcast_count: 5 }, new Set(), noMutes, hostOf, now);
   assert.deepEqual(out.map((c) => c.id), ["ja", "mix"]);
 });
+
+test("意味の近さ：意図から大きく外れる記事を落とし、好みに近い記事を上げる", () => {
+  const items = Array.from({ length: 12 }, (_, i) => art(`a${i}`, `PMFの話${i}`, `https://s${i}.jp/1`, i));
+  const sem = new Map(items.map((c, i) => [c.id, { intent: i === 11 ? -0.9 : 0.5 + (i % 3) * 0.01, like: i === 7 ? 0.9 : 0.1, dislike: null }]));
+  const out = selectForCategory(items, { ...rule, article_count: 12 }, new Set(), noMutes, hostOf, now, 7, undefined, sem);
+  assert.ok(!out.some((c) => c.id === "a11"));
+  assert.equal(out[0].id, "a7");
+});

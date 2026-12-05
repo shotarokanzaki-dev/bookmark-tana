@@ -7,6 +7,8 @@ import { selectForCategory, type Candidate, type MuteSet } from "./select";
 import { jstDate } from "./format";
 import { findEpisodeUrl, spotifyEnabled } from "./spotify";
 import { buildProfile, sourceKeyOf, type FeedbackRow } from "./tuning";
+import { embedAll, embeddingEnabled, textForEmbedding, toVectorLiteral } from "./embed";
+import type { Semantic } from "./select";
 
 type Category = {
   id: string;
@@ -27,6 +29,7 @@ export type CollectResult = {
   itemsUpserted: number;
   delivered: number;
   spotifyResolved: number;
+  embedded: number;
 };
 
 const FRESH_MS = 60 * 60 * 1000; // 1時間以内に取ったフィードは取り直さない
@@ -50,7 +53,7 @@ export async function collect(opts: { userId?: string; now?: Date } = {}): Promi
   const db = createAdminClient();
   const now = opts.now ?? new Date();
   const today = jstDate(now);
-  const result: CollectResult = { categories: 0, feedsFetched: 0, feedErrors: 0, itemsUpserted: 0, delivered: 0, spotifyResolved: 0 };
+  const result: CollectResult = { categories: 0, feedsFetched: 0, feedErrors: 0, itemsUpserted: 0, delivered: 0, spotifyResolved: 0, embedded: 0 };
 
   // 1. カテゴリを読む
   let q = db.from("categories").select("id,user_id,keywords,note_hashtags,exclude_keywords,article_count,podcast_count");
@@ -126,6 +129,33 @@ export async function collect(opts: { userId?: string; now?: Date } = {}): Promi
       .eq("id", feed.id);
   });
 
+  // 3.5 埋め込み（新しい記事と、意図が未計算のカテゴリ）
+  const useEmbedding = embeddingEnabled();
+  if (useEmbedding) {
+    const { data: needCats } = await db
+      .from("categories").select("id,name,keywords,note_hashtags")
+      .in("id", categories.map((c) => c.id)).is("intent_embedding", null);
+    if (needCats?.length) {
+      const vecs = await embedAll(needCats.map((c) =>
+        `${c.name}：${[...(c.keywords as string[]), ...(c.note_hashtags as string[])].join("、")}`));
+      await Promise.all(needCats.map((c, i) => vecs[i]
+        ? db.from("categories").update({ intent_embedding: toVectorLiteral(vecs[i]!) }).eq("id", c.id)
+        : null));
+    }
+    const since = new Date(now.getTime() - 8 * 86_400_000).toISOString();
+    const { data: needItems } = await db
+      .from("items").select("id,title,summary")
+      .is("embedding", null).gte("created_at", since).limit(3000);
+    if (needItems?.length) {
+      const vecs = await embedAll(needItems.map((it) => textForEmbedding(it.title as string, it.summary as string | null)));
+      const rows = needItems.flatMap((it, i) => (vecs[i] ? [{ id: it.id, v: toVectorLiteral(vecs[i]!) }] : []));
+      for (let i = 0; i < rows.length; i += 200) {
+        await db.rpc("set_item_embeddings", { p: rows.slice(i, i + 200) });
+      }
+      result.embedded = rows.length;
+    }
+  }
+
   // 4. ユーザーごとに配る
   const cutoff = new Date(now.getTime() - 7 * 86_400_000).toISOString();
   const seenFrom = new Date(now.getTime() - 90 * 86_400_000).toISOString().slice(0, 10);
@@ -179,7 +209,17 @@ export async function collect(opts: { userId?: string; now?: Date } = {}): Promi
 
       const keywords = [...cat.keywords, ...cat.note_hashtags];
       const tuning = feedback.length ? buildProfile(feedback, cat.id, keywords, ignores) : undefined;
-      const picked = selectForCategory(candidates, cat, seen, mutes, hostOf, now, 7, tuning);
+      let semantic: Semantic | undefined;
+      if (useEmbedding && candidates.length) {
+        const { data: sims } = await db.rpc("score_candidates", {
+          p_user: userId, p_category: cat.id, p_items: [...new Set(candidates.map((c) => c.id))],
+        });
+        if (sims?.length) {
+          semantic = new Map((sims as { item_id: string; intent_sim: number | null; like_sim: number | null; dislike_sim: number | null }[])
+            .map((r) => [r.item_id, { intent: r.intent_sim, like: r.like_sim, dislike: r.dislike_sim }]));
+        }
+      }
+      const picked = selectForCategory(candidates, cat, seen, mutes, hostOf, now, 7, tuning, semantic);
       if (!picked.length) continue;
       const { error } = await db.from("daily_items").upsert(
         picked.map((p) => ({ user_id: userId, category_id: cat.id, item_id: p.id, delivered_on: today })),
@@ -222,6 +262,13 @@ export async function collect(opts: { userId?: string; now?: Date } = {}): Promi
   // 6. 古い配信を掃除（未読は翌日消える仕様。履歴は重複防止のため90日だけ残す）
   if (!opts.userId) {
     await db.from("daily_items").delete().lt("delivered_on", seenFrom);
+    // 古い記事の埋め込みは消す（評価に使った記事のぶんは残す）
+    const old = new Date(now.getTime() - 30 * 86_400_000).toISOString();
+    const { data: keep } = await db.from("feedback").select("item_id");
+    const keepIds = (keep ?? []).map((k) => k.item_id as string);
+    let q3 = db.from("items").update({ embedding: null }).lt("created_at", old).not("embedding", "is", null);
+    if (keepIds.length) q3 = q3.not("id", "in", `(${keepIds.join(",")})`);
+    await q3;
   }
 
   return result;

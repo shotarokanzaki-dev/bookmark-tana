@@ -22,6 +22,20 @@ export type CategoryRule = {
   podcast_count: number;
 };
 
+/** 埋め込みによる近さ（-1〜1）。null は比べる相手がまだない */
+export type Semantic = Map<string, { intent: number | null; like: number | null; dislike: number | null }>;
+
+/** 候補の中での相対値（平均0・標準偏差1）。値が少なければ空 */
+function zScores(ids: string[], get: (id: string) => number | null | undefined): Map<string, number> {
+  const vals = ids.map((id) => [id, get(id)] as const).filter((x): x is readonly [string, number] => typeof x[1] === "number");
+  const z = new Map<string, number>();
+  if (vals.length < 5) return z;
+  const mean = vals.reduce((a, [, v]) => a + v, 0) / vals.length;
+  const sd = Math.sqrt(vals.reduce((a, [, v]) => a + (v - mean) ** 2, 0) / vals.length) || 1;
+  for (const [id, v] of vals) z.set(id, (v - mean) / sd);
+  return z;
+}
+
 export type MuteSet = { sites: Set<string>; shows: Set<string> };
 
 const norm = (s: string) => s.normalize("NFKC").toLowerCase();
@@ -73,6 +87,7 @@ export function selectForCategory(
   now = new Date(),
   maxAgeDays = 7,
   tuning?: Profile,
+  semantic?: Semantic,
 ): Candidate[] {
   const cutoff = now.getTime() - maxAgeDays * 86_400_000;
   const uniq = new Map<string, Candidate>();
@@ -81,7 +96,7 @@ export function selectForCategory(
     uniq.set(c.id, prev ? { ...prev, viaHashtag: prev.viaHashtag || c.viaHashtag } : c);
   }
 
-  const ok = [...uniq.values()]
+  let ok = [...uniq.values()]
     .filter((c) => !seen.has(c.id))
     .filter(isJapanese)
     .filter((c) => !c.publishedAt || new Date(c.publishedAt).getTime() >= cutoff)
@@ -90,11 +105,19 @@ export function selectForCategory(
     .filter((c) => !isMuted(c, mutes, host))
     .filter((c) => !isRejectedSource(tuning, candidateSourceKey(c, host)));
 
+  // 意味の近さ：カテゴリの意図から大きく外れるものを落とし、好みに近いものを上げる
+  const zi = semantic ? zScores(ok.map((c) => c.id), (id) => semantic.get(id)?.intent) : new Map<string, number>();
+  const zl = semantic ? zScores(ok.map((c) => c.id), (id) => semantic.get(id)?.like) : new Map<string, number>();
+  const zd = semantic ? zScores(ok.map((c) => c.id), (id) => semantic.get(id)?.dislike) : new Map<string, number>();
+  if (zi.size >= 10) ok = ok.filter((c) => c.viaHashtag || (zi.get(c.id) ?? 0) >= -1.5);
+  const clip2 = (x: number | undefined) => Math.max(-2, Math.min(2, x ?? 0));
+  const semanticScore = (id: string) => 0.4 * clip2(zi.get(id)) + 0.5 * clip2(zl.get(id)) - 0.4 * clip2(zd.get(id));
+
   const span = maxAgeDays * 86_400_000;
   const score = (c: Candidate) => {
     const age = c.publishedAt ? now.getTime() - new Date(c.publishedAt).getTime() : span;
     const fresh = 1 - Math.min(Math.max(age, 0), span) / span; // 0〜1
-    return fresh + preferenceScore(tuning, c.title, candidateSourceKey(c, host));
+    return fresh + preferenceScore(tuning, c.title, candidateSourceKey(c, host)) + semanticScore(c.id);
   };
   const scores = new Map(ok.map((c) => [c.id, score(c)]));
   ok.sort((a, b) => scores.get(b.id)! - scores.get(a.id)! || (b.publishedAt ?? "").localeCompare(a.publishedAt ?? ""));
