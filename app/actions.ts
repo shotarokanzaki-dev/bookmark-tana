@@ -246,3 +246,13 @@ export async function fetchMore(categoryId: string, day: string, n = 1) {
     .select(`id,category_id,read_at,item:items(${ITEM_COLS})`);
   return (inserted ?? []) as unknown as import("@/lib/types").DailyEntry[];
 }
+
+/** 棚から外したものを元に戻す（メモとカテゴリも戻す） */
+export async function restoreShelf(itemId: string, categoryId: string | null, memo: string, createdAt: string) {
+  const { supabase, user } = await requireUser();
+  await supabase.from("shelf").upsert(
+    { user_id: user.id, item_id: itemId, category_id: categoryId, memo, created_at: createdAt },
+    { onConflict: "user_id,item_id" },
+  );
+  revalidatePath("/shelf");
+}

@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { toggleShelf, updateShelf } from "@/app/actions";
+import { useMemo, useRef, useState } from "react";
+import { restoreShelf, toggleShelf, updateShelf } from "@/app/actions";
 import { ItemCard } from "@/components/ItemCard";
 import type { Category, ShelfEntry } from "@/lib/types";
 
@@ -27,9 +27,23 @@ export function ShelfView({ categories, entries: initial }: { categories: Catego
   const patch = (id: string, p: Partial<ShelfEntry>) =>
     setEntries((es) => es.map((e) => (e.id === id ? { ...e, ...p } : e)));
 
+  const [toast, setToast] = useState<{ text: string; undo: () => void } | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
   const remove = (e: ShelfEntry) => {
+    const index = entries.findIndex((x) => x.id === e.id);
     setEntries((es) => es.filter((x) => x.id !== e.id));
+    setEditing(null);
     void toggleShelf(e.item.id, null, false);
+    clearTimeout(timer.current);
+    setToast({
+      text: "棚から外しました",
+      undo: () => {
+        setEntries((es) => { const n = [...es]; n.splice(Math.max(0, index), 0, e); return n; });
+        void restoreShelf(e.item.id, e.category_id, e.memo, e.created_at);
+      },
+    });
+    timer.current = setTimeout(() => setToast(null), 5000);
   };
 
   return (
@@ -72,6 +86,12 @@ export function ShelfView({ categories, entries: initial }: { categories: Catego
                 <option value="">未分類</option>
                 {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
+              <button className="btn ghost" aria-label="棚から外す" title="棚から外す" onClick={() => remove(e)}
+                style={{ padding: "0 10px" }}>
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                  <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />
+                </svg>
+              </button>
             </ItemCard>
             {e.memo && editing !== e.id && (
               <p className="muted" style={{ margin: "-6px 8px 14px", whiteSpace: "pre-wrap" }}>📝 {e.memo}</p>
@@ -87,13 +107,17 @@ export function ShelfView({ categories, entries: initial }: { categories: Catego
                     setEditing(null);
                   }}>保存</button>
                   <button className="btn ghost" onClick={() => setEditing(null)}>やめる</button>
-                  <span className="spacer" />
-                  <button className="btn danger" onClick={() => remove(e)}>棚から外す</button>
                 </div>
               </div>
             )}
           </div>
         ))
+      )}
+      {toast && (
+        <div className="toast" role="status">
+          <span>{toast.text}</span>
+          <button onClick={() => { toast.undo(); setToast(null); }}>元に戻す</button>
+        </div>
       )}
     </>
   );
