@@ -1,6 +1,7 @@
 /** Spotify の検索URL（API不要）。番組名＋エピソード名で検索させる */
 export function spotifySearchUrl(show: string | null, episode: string): string {
-  const q = [show, episode].filter(Boolean).join(" ").slice(0, 120);
+  // 長すぎると何もヒットしないので、エピソード名だけで検索する
+  const q = (episode || show || "").slice(0, 80);
   return `https://open.spotify.com/search/${encodeURIComponent(q)}/episodes`;
 }
 

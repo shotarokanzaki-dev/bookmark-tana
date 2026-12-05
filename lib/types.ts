@@ -8,6 +8,7 @@ export type Item = {
   site_name: string | null;
   published_at: string | null;
   duration_sec: number | null;
+  spotify_url?: string | null;
 };
 
 export type Category = {

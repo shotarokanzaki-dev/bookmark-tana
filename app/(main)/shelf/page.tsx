@@ -11,7 +11,7 @@ export default async function ShelfPage() {
     supabase.from("categories").select("*").order("position"),
     supabase
       .from("shelf")
-      .select("id,memo,category_id,created_at,item:items(id,url,kind,source,title,summary,site_name,published_at,duration_sec)")
+      .select("id,memo,category_id,created_at,item:items(id,url,kind,source,title,summary,site_name,published_at,duration_sec,spotify_url)")
       .order("created_at", { ascending: false })
       .limit(1000),
   ]);

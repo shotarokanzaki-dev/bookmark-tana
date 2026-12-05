@@ -18,7 +18,7 @@ export default async function ReadPage() {
     supabase.from("categories").select("*").order("position"),
     supabase
       .from("daily_items")
-      .select("id,category_id,read_at,item:items(id,url,kind,source,title,summary,site_name,published_at,duration_sec)")
+      .select("id,category_id,read_at,item:items(id,url,kind,source,title,summary,site_name,published_at,duration_sec,spotify_url)")
       .eq("delivered_on", day)
       .is("hidden_at", null)
       .order("created_at"),

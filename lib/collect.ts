@@ -5,6 +5,7 @@ import type { FeedKind, ParsedItem } from "./sources/types";
 import { hostOf } from "./sources/util";
 import { selectForCategory, type Candidate, type MuteSet } from "./select";
 import { jstDate } from "./format";
+import { findEpisodeUrl, spotifyEnabled } from "./spotify";
 
 type Category = {
   id: string;
@@ -24,6 +25,7 @@ export type CollectResult = {
   feedErrors: number;
   itemsUpserted: number;
   delivered: number;
+  spotifyResolved: number;
 };
 
 const FRESH_MS = 60 * 60 * 1000; // 1時間以内に取ったフィードは取り直さない
@@ -47,7 +49,7 @@ export async function collect(opts: { userId?: string; now?: Date } = {}): Promi
   const db = createAdminClient();
   const now = opts.now ?? new Date();
   const today = jstDate(now);
-  const result: CollectResult = { categories: 0, feedsFetched: 0, feedErrors: 0, itemsUpserted: 0, delivered: 0 };
+  const result: CollectResult = { categories: 0, feedsFetched: 0, feedErrors: 0, itemsUpserted: 0, delivered: 0, spotifyResolved: 0 };
 
   // 1. カテゴリを読む
   let q = db.from("categories").select("id,user_id,keywords,note_hashtags,exclude_keywords,article_count,podcast_count");
@@ -179,7 +181,34 @@ export async function collect(opts: { userId?: string; now?: Date } = {}): Promi
     }
   }
 
-  // 5. 古い配信を掃除（未読は翌日消える仕様。履歴は重複防止のため90日だけ残す）
+  // 5. 配ったポッドキャストの Spotify エピソードURLを探す（未確認のものだけ）
+  if (spotifyEnabled()) {
+    let q2 = db
+      .from("daily_items")
+      .select("items!inner(id,title,site_name,published_at,kind,spotify_checked_at)")
+      .eq("delivered_on", today)
+      .eq("items.kind", "podcast")
+      .is("items.spotify_checked_at", null)
+      .limit(300);
+    if (opts.userId) q2 = q2.eq("user_id", opts.userId);
+    const { data: pods } = await q2;
+    const uniq = new Map<string, { id: string; title: string; site_name: string | null; published_at: string | null }>();
+    for (const r of pods ?? []) {
+      const it = r.items as unknown as { id: string; title: string; site_name: string | null; published_at: string | null };
+      uniq.set(it.id, it);
+    }
+    await pool([...uniq.values()], 3, async (it) => {
+      try {
+        const url = await findEpisodeUrl(it.title, it.site_name, it.published_at);
+        await db.from("items").update({ spotify_url: url, spotify_checked_at: new Date().toISOString() }).eq("id", it.id);
+        if (url) result.spotifyResolved++;
+      } catch {
+        // 一時的な失敗は次回に回す（checked_at を付けない）
+      }
+    });
+  }
+
+  // 6. 古い配信を掃除（未読は翌日消える仕様。履歴は重複防止のため90日だけ残す）
   if (!opts.userId) {
     await db.from("daily_items").delete().lt("delivered_on", seenFrom);
   }

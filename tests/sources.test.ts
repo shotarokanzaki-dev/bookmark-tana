@@ -42,7 +42,7 @@ test("フィードURLを組み立てる", () => {
 });
 
 test("Spotify検索URL・日付", () => {
-  assert.equal(spotifySearchUrl("番組", "回"), "https://open.spotify.com/search/%E7%95%AA%E7%B5%84%20%E5%9B%9E/episodes");
+  assert.equal(spotifySearchUrl("番組", "回"), "https://open.spotify.com/search/%E5%9B%9E/episodes");
   // 2026-12-05 05:30 JST = 2026-12-04T20:30Z
   const now = new Date("2026-12-04T20:30:00Z");
   assert.equal(jstDate(now), "2026-12-05");

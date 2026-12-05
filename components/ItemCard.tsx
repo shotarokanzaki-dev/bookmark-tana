@@ -4,7 +4,8 @@ import { formatDuration, SOURCE_LABEL, spotifySearchUrl } from "@/lib/format";
 import type { Item } from "@/lib/types";
 
 export function openUrl(item: Item) {
-  return item.kind === "podcast" ? spotifySearchUrl(item.site_name, item.title) : item.url;
+  if (item.kind !== "podcast") return item.url;
+  return item.spotify_url || spotifySearchUrl(item.site_name, item.title);
 }
 
 export function ItemCard({

@@ -4,7 +4,7 @@
 読んだら閉じる。気になったものだけ棚に置く。
 
 - 記事：はてなブックマークのキーワード検索RSS、noteのハッシュタグRSS
-- ポッドキャスト：iTunes Search API（キー不要）で探し、Spotifyの検索リンクで開く
+- ポッドキャスト：iTunes Search API（キー不要）で探し、配った回だけ Spotify Web API でエピソードURLを引いて開く（見つからなければ Spotify の検索リンク）
 - 外部APIの従量課金なし、LLMなし、数字（いいね数など）は出さない
 
 ## 構成
@@ -48,8 +48,9 @@ curl -H "Authorization: Bearer $CRON_SECRET" http://localhost:3000/api/cron/coll
    - Site URL：本番URL
    - Redirect URLs：`https://<本番>/auth/callback`、`http://localhost:3000/auth/callback`
 3. Supabase → Authentication → Providers → Google を有効化（Google Cloud で OAuth クライアントを作り、承認済みリダイレクトURIに `https://vrmnwuibrzbhejjfflft.supabase.co/auth/v1/callback`）
-4. Supabase のメール送信は既定だと1時間あたりの上限が小さいので、公開前に独自SMTP（Resendなど）を設定
-5. 利用規約・プライバシーポリシーの運営者名と連絡先を確定
+4. （任意）Spotify Developer でアプリを作り、`SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` を入れる。2026年2月以降、開発者モードは持ち主の Spotify Premium が必須・個人の非商用向け
+5. Supabase のメール送信は既定だと1時間あたりの上限が小さいので、公開前に独自SMTP（Resendなど）を設定
+6. 利用規約・プライバシーポリシーの運営者名と連絡先を確定
 
 ## 未確認のこと
 
