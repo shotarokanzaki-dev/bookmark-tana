@@ -16,6 +16,26 @@ export function textForEmbedding(title: string, summary: string | null): string 
   return `${title}\n${(summary ?? "").slice(0, 300)}`.trim();
 }
 
+class QuotaError extends Error {}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** 混雑（3040）やタイムアウトは待ってやり直す。無料枠切れ（4006 など）はやめる */
+async function embedBatchRetry(texts: string[]): Promise<number[][]> {
+  let last: unknown;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      return await embedBatch(texts);
+    } catch (e) {
+      last = e;
+      const msg = String(e);
+      if (/4006|daily free allocation|neurons/i.test(msg)) throw new QuotaError(msg);
+      await sleep(1500 * 2 ** attempt);
+    }
+  }
+  throw last;
+}
+
 async function embedBatch(texts: string[]): Promise<number[][]> {
   const url = `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/${MODEL}`;
   const res = await fetch(url, {
@@ -33,7 +53,7 @@ async function embedBatch(texts: string[]): Promise<number[][]> {
 }
 
 /** まとめて埋め込む。途中で失敗したバッチは null を返す（次回やり直し） */
-export async function embedAll(texts: string[], concurrency = 4, errors: string[] = []): Promise<(number[] | null)[]> {
+export async function embedAll(texts: string[], concurrency = 2, errors: string[] = []): Promise<(number[] | null)[]> {
   const out: (number[] | null)[] = new Array(texts.length).fill(null);
   const batches: number[] = [];
   for (let i = 0; i < texts.length; i += BATCH) batches.push(i);
@@ -44,12 +64,12 @@ export async function embedAll(texts: string[], concurrency = 4, errors: string[
       while (!stop && next < batches.length) {
         const start = batches[next++];
         try {
-          const vecs = await embedBatch(texts.slice(start, start + BATCH));
+          const vecs = await embedBatchRetry(texts.slice(start, start + BATCH));
           vecs.forEach((v, k) => (out[start + k] = v));
         } catch (e) {
           if (errors.length < 3) errors.push(String(e).slice(0, 200));
-          // 無料枠を使い切った（429など）ときは打ち切る
-          if (String(e).includes(" 429")) stop = true;
+          // 無料枠を使い切ったら今日は打ち切る（明日また続きから）
+          if (e instanceof QuotaError) stop = true;
         }
       }
     }),

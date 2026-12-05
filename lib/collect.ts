@@ -138,7 +138,7 @@ export async function collect(opts: { userId?: string; now?: Date } = {}): Promi
       .in("id", categories.map((c) => c.id)).is("intent_embedding", null);
     if (needCats?.length) {
       const vecs = await embedAll(needCats.map((c) =>
-        `${c.name}：${[...(c.keywords as string[]), ...(c.note_hashtags as string[])].join("、")}`), 4, result.embedErrors);
+        `${c.name}：${[...(c.keywords as string[]), ...(c.note_hashtags as string[])].join("、")}`), 2, result.embedErrors);
       await Promise.all(needCats.map((c, i) => vecs[i]
         ? db.from("categories").update({ intent_embedding: toVectorLiteral(vecs[i]!) }).eq("id", c.id)
         : null));
@@ -152,7 +152,7 @@ export async function collect(opts: { userId?: string; now?: Date } = {}): Promi
         .is("embedding", null).gte("created_at", since)
         .order("created_at", { ascending: false }).limit(500);
       if (!needItems?.length) break;
-      const vecs = await embedAll(needItems.map((it) => textForEmbedding(it.title as string, it.summary as string | null)), 4, result.embedErrors);
+      const vecs = await embedAll(needItems.map((it) => textForEmbedding(it.title as string, it.summary as string | null)), 2, result.embedErrors);
       const rows = needItems.flatMap((it, i) => (vecs[i] ? [{ id: it.id, v: toVectorLiteral(vecs[i]!) }] : []));
       for (let i = 0; i < rows.length; i += 50) {
         const { error } = await db.rpc("set_item_embeddings", { p: rows.slice(i, i + 50) });
