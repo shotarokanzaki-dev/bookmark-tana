@@ -33,7 +33,7 @@ async function embedBatch(texts: string[]): Promise<number[][]> {
 }
 
 /** まとめて埋め込む。途中で失敗したバッチは null を返す（次回やり直し） */
-export async function embedAll(texts: string[], concurrency = 4): Promise<(number[] | null)[]> {
+export async function embedAll(texts: string[], concurrency = 4, errors: string[] = []): Promise<(number[] | null)[]> {
   const out: (number[] | null)[] = new Array(texts.length).fill(null);
   const batches: number[] = [];
   for (let i = 0; i < texts.length; i += BATCH) batches.push(i);
@@ -47,6 +47,7 @@ export async function embedAll(texts: string[], concurrency = 4): Promise<(numbe
           const vecs = await embedBatch(texts.slice(start, start + BATCH));
           vecs.forEach((v, k) => (out[start + k] = v));
         } catch (e) {
+          if (errors.length < 3) errors.push(String(e).slice(0, 200));
           // 無料枠を使い切った（429など）ときは打ち切る
           if (String(e).includes(" 429")) stop = true;
         }
@@ -56,4 +57,4 @@ export async function embedAll(texts: string[], concurrency = 4): Promise<(numbe
   return out;
 }
 
-export const toVectorLiteral = (v: number[]) => `[${v.map((x) => (Number.isFinite(x) ? x.toFixed(5) : "0")).join(",")}]`;
+export const toVectorLiteral = (v: number[]) => `[${v.map((x) => (Number.isFinite(x) ? x.toFixed(4) : "0")).join(",")}]`;

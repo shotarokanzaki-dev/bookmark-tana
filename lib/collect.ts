@@ -30,6 +30,7 @@ export type CollectResult = {
   delivered: number;
   spotifyResolved: number;
   embedded: number;
+  embedErrors: string[];
 };
 
 const FRESH_MS = 60 * 60 * 1000; // 1時間以内に取ったフィードは取り直さない
@@ -53,7 +54,7 @@ export async function collect(opts: { userId?: string; now?: Date } = {}): Promi
   const db = createAdminClient();
   const now = opts.now ?? new Date();
   const today = jstDate(now);
-  const result: CollectResult = { categories: 0, feedsFetched: 0, feedErrors: 0, itemsUpserted: 0, delivered: 0, spotifyResolved: 0, embedded: 0 };
+  const result: CollectResult = { categories: 0, feedsFetched: 0, feedErrors: 0, itemsUpserted: 0, delivered: 0, spotifyResolved: 0, embedded: 0, embedErrors: [] };
 
   // 1. カテゴリを読む
   let q = db.from("categories").select("id,user_id,keywords,note_hashtags,exclude_keywords,article_count,podcast_count");
@@ -137,22 +138,28 @@ export async function collect(opts: { userId?: string; now?: Date } = {}): Promi
       .in("id", categories.map((c) => c.id)).is("intent_embedding", null);
     if (needCats?.length) {
       const vecs = await embedAll(needCats.map((c) =>
-        `${c.name}：${[...(c.keywords as string[]), ...(c.note_hashtags as string[])].join("、")}`));
+        `${c.name}：${[...(c.keywords as string[]), ...(c.note_hashtags as string[])].join("、")}`), 4, result.embedErrors);
       await Promise.all(needCats.map((c, i) => vecs[i]
         ? db.from("categories").update({ intent_embedding: toVectorLiteral(vecs[i]!) }).eq("id", c.id)
         : null));
     }
     const since = new Date(now.getTime() - 8 * 86_400_000).toISOString();
-    const { data: needItems } = await db
-      .from("items").select("id,title,summary")
-      .is("embedding", null).gte("created_at", since).limit(3000);
-    if (needItems?.length) {
-      const vecs = await embedAll(needItems.map((it) => textForEmbedding(it.title as string, it.summary as string | null)));
+    // 1回あたり最大 1000 件ずつ、時間の許す限り（関数の上限 300 秒に余裕を残す）
+    const started = Date.now();
+    while (Date.now() - started < 150_000) {
+      const { data: needItems } = await db
+        .from("items").select("id,title,summary")
+        .is("embedding", null).gte("created_at", since)
+        .order("created_at", { ascending: false }).limit(500);
+      if (!needItems?.length) break;
+      const vecs = await embedAll(needItems.map((it) => textForEmbedding(it.title as string, it.summary as string | null)), 4, result.embedErrors);
       const rows = needItems.flatMap((it, i) => (vecs[i] ? [{ id: it.id, v: toVectorLiteral(vecs[i]!) }] : []));
-      for (let i = 0; i < rows.length; i += 200) {
-        await db.rpc("set_item_embeddings", { p: rows.slice(i, i + 200) });
+      for (let i = 0; i < rows.length; i += 50) {
+        const { error } = await db.rpc("set_item_embeddings", { p: rows.slice(i, i + 50) });
+        if (error) { if (result.embedErrors.length < 5) result.embedErrors.push(`db: ${error.message}`); }
+        else result.embedded += rows.slice(i, i + 50).length;
       }
-      result.embedded = rows.length;
+      if (rows.length < needItems.length / 2) break; // 埋め込みが失敗続きなら打ち切る
     }
   }
 
