@@ -1,0 +1,188 @@
+import "server-only";
+import { createAdminClient } from "./supabase/server";
+import { feedSpecsFor, fetchFeed } from "./sources/feeds";
+import type { FeedKind, ParsedItem } from "./sources/types";
+import { hostOf } from "./sources/util";
+import { selectForCategory, type Candidate, type MuteSet } from "./select";
+import { jstDate } from "./format";
+
+type Category = {
+  id: string;
+  user_id: string;
+  keywords: string[];
+  note_hashtags: string[];
+  exclude_keywords: string[];
+  article_count: number;
+  podcast_count: number;
+};
+
+type FeedRow = { id: string; kind: FeedKind; url: string; query: string; last_fetched_at: string | null };
+
+export type CollectResult = {
+  categories: number;
+  feedsFetched: number;
+  feedErrors: number;
+  itemsUpserted: number;
+  delivered: number;
+};
+
+const FRESH_MS = 60 * 60 * 1000; // 1時間以内に取ったフィードは取り直さない
+const CONCURRENCY = 8;
+
+async function pool<T>(list: T[], n: number, fn: (t: T) => Promise<void>) {
+  let i = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(n, list.length) }, async () => {
+      while (i < list.length) await fn(list[i++]);
+    }),
+  );
+}
+
+/**
+ * 収集して配る。
+ * - userId なし：毎朝のジョブ（全ユーザー）
+ * - userId あり：オンボーディング直後やカテゴリ追加直後の「今すぐ集める」
+ */
+export async function collect(opts: { userId?: string; now?: Date } = {}): Promise<CollectResult> {
+  const db = createAdminClient();
+  const now = opts.now ?? new Date();
+  const today = jstDate(now);
+  const result: CollectResult = { categories: 0, feedsFetched: 0, feedErrors: 0, itemsUpserted: 0, delivered: 0 };
+
+  // 1. カテゴリを読む
+  let q = db.from("categories").select("id,user_id,keywords,note_hashtags,exclude_keywords,article_count,podcast_count");
+  if (opts.userId) q = q.eq("user_id", opts.userId);
+  const { data: cats, error: catErr } = await q;
+  if (catErr) throw catErr;
+  const categories = (cats ?? []) as Category[];
+  result.categories = categories.length;
+  if (!categories.length) return result;
+
+  // 2. カテゴリ → フィード（URLで共有）
+  const specsByCat = new Map(categories.map((c) => [c.id, feedSpecsFor(c)]));
+  const allSpecs = new Map([...specsByCat.values()].flat().map((s) => [s.url, s]));
+  if (allSpecs.size) {
+    const { error } = await db
+      .from("feeds")
+      .upsert([...allSpecs.values()], { onConflict: "url", ignoreDuplicates: true });
+    if (error) throw error;
+  }
+  const { data: feedRows, error: feedErr } = await db
+    .from("feeds")
+    .select("id,kind,url,query,last_fetched_at")
+    .in("url", [...allSpecs.keys()]);
+  if (feedErr) throw feedErr;
+  const feedByUrl = new Map((feedRows as FeedRow[]).map((f) => [f.url, f]));
+
+  const feedIdsByCat = new Map<string, string[]>();
+  for (const c of categories) {
+    const ids = specsByCat.get(c.id)!.map((s) => feedByUrl.get(s.url)?.id).filter(Boolean) as string[];
+    feedIdsByCat.set(c.id, ids);
+    await db.from("category_feeds").delete().eq("category_id", c.id);
+    if (ids.length) {
+      await db.from("category_feeds").insert(ids.map((feed_id) => ({ category_id: c.id, feed_id })));
+    }
+  }
+
+  // 3. フィードを取る（全ユーザーで1回ずつ）
+  const toFetch = [...feedByUrl.values()].filter(
+    (f) => !f.last_fetched_at || now.getTime() - new Date(f.last_fetched_at).getTime() > FRESH_MS,
+  );
+  await pool(toFetch, CONCURRENCY, async (feed) => {
+    let parsed: ParsedItem[] = [];
+    let errMsg: string | null = null;
+    try {
+      parsed = await fetchFeed({ kind: feed.kind, url: feed.url, query: feed.query });
+      result.feedsFetched++;
+    } catch (e) {
+      errMsg = e instanceof Error ? e.message : String(e);
+      result.feedErrors++;
+    }
+    if (parsed.length) {
+      const rows = parsed.map((p) => ({
+        url: p.url,
+        kind: p.kind,
+        source: p.source,
+        title: p.title,
+        summary: p.summary,
+        site_name: p.siteName,
+        published_at: p.publishedAt,
+        duration_sec: p.durationSec,
+      }));
+      const { data: up, error } = await db.from("items").upsert(rows, { onConflict: "url" }).select("id");
+      if (!error && up) {
+        result.itemsUpserted += up.length;
+        await db
+          .from("feed_items")
+          .upsert(up.map((r) => ({ feed_id: feed.id, item_id: r.id })), { ignoreDuplicates: true });
+      }
+    }
+    await db
+      .from("feeds")
+      .update({ last_fetched_at: now.toISOString(), last_error: errMsg })
+      .eq("id", feed.id);
+  });
+
+  // 4. ユーザーごとに配る
+  const cutoff = new Date(now.getTime() - 7 * 86_400_000).toISOString();
+  const seenFrom = new Date(now.getTime() - 90 * 86_400_000).toISOString().slice(0, 10);
+  const byUser = new Map<string, Category[]>();
+  for (const c of categories) byUser.set(c.user_id, [...(byUser.get(c.user_id) ?? []), c]);
+
+  for (const [userId, userCats] of byUser) {
+    const [{ data: muteRows }, { data: seenRows }] = await Promise.all([
+      db.from("mutes").select("kind,value").eq("user_id", userId),
+      db.from("daily_items").select("item_id,category_id,delivered_on").eq("user_id", userId).gte("delivered_on", seenFrom),
+    ]);
+    const mutes: MuteSet = { sites: new Set(), shows: new Set() };
+    for (const m of muteRows ?? []) (m.kind === "site" ? mutes.sites : mutes.shows).add(m.value);
+    const seen = new Set((seenRows ?? []).map((r) => r.item_id as string));
+    const doneToday = new Set(
+      (seenRows ?? []).filter((r) => r.delivered_on === today).map((r) => r.category_id as string),
+    );
+
+    for (const cat of userCats) {
+      if (doneToday.has(cat.id)) continue; // 同じ日に二度配らない
+      const feedIds = feedIdsByCat.get(cat.id) ?? [];
+      if (!feedIds.length) continue;
+      const { data: rows } = await db
+        .from("feed_items")
+        .select("feed_id, items!inner(id,kind,title,summary,site_name,url,published_at)")
+        .in("feed_id", feedIds)
+        .gte("items.published_at", cutoff)
+        .limit(1000);
+
+      const noteFeeds = new Set(
+        [...feedByUrl.values()].filter((f) => f.kind === "note" && feedIds.includes(f.id)).map((f) => f.id),
+      );
+      const candidates: Candidate[] = (rows ?? []).map((r) => {
+        const it = r.items as unknown as {
+          id: string; kind: "article" | "podcast"; title: string; summary: string | null;
+          site_name: string | null; url: string; published_at: string | null;
+        };
+        return {
+          id: it.id, kind: it.kind, title: it.title, summary: it.summary, siteName: it.site_name,
+          url: it.url, publishedAt: it.published_at, viaHashtag: noteFeeds.has(r.feed_id as string),
+        };
+      });
+
+      const picked = selectForCategory(candidates, cat, seen, mutes, hostOf, now);
+      if (!picked.length) continue;
+      const { error } = await db.from("daily_items").upsert(
+        picked.map((p) => ({ user_id: userId, category_id: cat.id, item_id: p.id, delivered_on: today })),
+        { onConflict: "user_id,item_id,delivered_on", ignoreDuplicates: true },
+      );
+      if (!error) {
+        result.delivered += picked.length;
+        picked.forEach((p) => seen.add(p.id)); // 別カテゴリで同じ記事を重ねない
+      }
+    }
+  }
+
+  // 5. 古い配信を掃除（未読は翌日消える仕様。履歴は重複防止のため90日だけ残す）
+  if (!opts.userId) {
+    await db.from("daily_items").delete().lt("delivered_on", seenFrom);
+  }
+
+  return result;
+}

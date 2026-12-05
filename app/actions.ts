@@ -1,0 +1,159 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { collect } from "@/lib/collect";
+import { COUNT_OPTIONS, HOUR_OPTIONS, PRESETS } from "@/lib/format";
+import { createAdminClient, requireUser } from "@/lib/supabase/server";
+
+const splitList = (s: FormDataEntryValue | null) =>
+  [...new Set(String(s ?? "").split(/[,、\n]/).map((x) => x.trim().replace(/^#/, "")).filter(Boolean))].slice(0, 20);
+
+const pickCount = (v: unknown, fallback = 5) => {
+  const n = Number(v);
+  return (COUNT_OPTIONS as readonly number[]).includes(n) ? n : fallback;
+};
+
+/* ───────── 読む ───────── */
+
+export async function markRead(dailyId: string) {
+  const { supabase } = await requireUser();
+  await supabase.from("daily_items").update({ read_at: new Date().toISOString() }).eq("id", dailyId).is("read_at", null);
+}
+
+export async function hideItem(dailyId: string, hidden: boolean) {
+  const { supabase } = await requireUser();
+  await supabase.from("daily_items").update({ hidden_at: hidden ? new Date().toISOString() : null }).eq("id", dailyId);
+  revalidatePath("/");
+}
+
+export async function setMute(kind: "site" | "show", value: string, muted: boolean) {
+  const { supabase, user } = await requireUser();
+  if (muted) {
+    await supabase.from("mutes").upsert({ user_id: user.id, kind, value }, { onConflict: "user_id,kind,value", ignoreDuplicates: true });
+  } else {
+    await supabase.from("mutes").delete().eq("user_id", user.id).eq("kind", kind).eq("value", value);
+  }
+  revalidatePath("/");
+}
+
+/* ───────── 棚 ───────── */
+
+export async function toggleShelf(itemId: string, categoryId: string | null, on: boolean) {
+  const { supabase, user } = await requireUser();
+  if (on) {
+    await supabase.from("shelf").upsert(
+      { user_id: user.id, item_id: itemId, category_id: categoryId },
+      { onConflict: "user_id,item_id", ignoreDuplicates: true },
+    );
+  } else {
+    await supabase.from("shelf").delete().eq("user_id", user.id).eq("item_id", itemId);
+  }
+  revalidatePath("/shelf");
+}
+
+export async function updateShelf(shelfId: string, patch: { memo?: string; category_id?: string | null }) {
+  const { supabase } = await requireUser();
+  const clean: Record<string, unknown> = {};
+  if (patch.memo !== undefined) clean.memo = patch.memo.slice(0, 2000);
+  if (patch.category_id !== undefined) clean.category_id = patch.category_id;
+  await supabase.from("shelf").update(clean).eq("id", shelfId);
+  revalidatePath("/shelf");
+}
+
+/* ───────── カテゴリ ───────── */
+
+export async function saveCategory(formData: FormData) {
+  const { supabase, user } = await requireUser();
+  const id = String(formData.get("id") ?? "");
+  const row = {
+    name: String(formData.get("name") ?? "").trim().slice(0, 40) || "無題",
+    keywords: splitList(formData.get("keywords")),
+    note_hashtags: splitList(formData.get("note_hashtags")),
+    exclude_keywords: splitList(formData.get("exclude_keywords")),
+  };
+  let categoryId = id;
+  if (id) {
+    await supabase.from("categories").update(row).eq("id", id);
+  } else {
+    const { count } = await supabase.from("categories").select("id", { count: "exact", head: true });
+    const { data } = await supabase
+      .from("categories")
+      .insert({ ...row, user_id: user.id, position: count ?? 0 })
+      .select("id")
+      .single();
+    categoryId = data?.id ?? "";
+  }
+  // 新しく作ったカテゴリは今日の分をすぐ集める
+  if (!id && categoryId) await collect({ userId: user.id });
+  revalidatePath("/categories");
+  revalidatePath("/");
+  redirect("/categories");
+}
+
+export async function deleteCategory(id: string) {
+  const { supabase } = await requireUser();
+  await supabase.from("categories").delete().eq("id", id);
+  revalidatePath("/categories");
+  revalidatePath("/");
+}
+
+export async function moveCategory(id: string, dir: -1 | 1) {
+  const { supabase } = await requireUser();
+  const { data } = await supabase.from("categories").select("id,position").order("position");
+  const list = data ?? [];
+  const i = list.findIndex((c) => c.id === id);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= list.length) return;
+  [list[i], list[j]] = [list[j], list[i]];
+  await Promise.all(list.map((c, k) => supabase.from("categories").update({ position: k }).eq("id", c.id)));
+  revalidatePath("/categories");
+  revalidatePath("/");
+}
+
+/* ───────── 配信設定・アカウント ───────── */
+
+export async function setDeliveryHour(hour: number) {
+  const { supabase, user } = await requireUser();
+  if (!(HOUR_OPTIONS as readonly number[]).includes(hour)) return;
+  await supabase.from("profiles").update({ delivery_hour: hour }).eq("user_id", user.id);
+  revalidatePath("/account");
+  revalidatePath("/");
+}
+
+export async function setCategoryCounts(id: string, field: "article_count" | "podcast_count", value: number) {
+  const { supabase } = await requireUser();
+  await supabase.from("categories").update({ [field]: pickCount(value) }).eq("id", id);
+  revalidatePath("/account");
+}
+
+export async function signOut() {
+  const { supabase } = await requireUser();
+  await supabase.auth.signOut();
+  redirect("/login");
+}
+
+export async function deleteAccount() {
+  const { supabase, user } = await requireUser();
+  await supabase.auth.signOut();
+  await createAdminClient().auth.admin.deleteUser(user.id); // 関連データは cascade で消える
+  redirect("/login?deleted=1");
+}
+
+/* ───────── オンボーディング ───────── */
+
+export async function finishOnboarding(picks: { key: string; keywords: string[] }[]) {
+  const { supabase, user } = await requireUser();
+  const rows = picks
+    .map((p, i) => {
+      const preset = PRESETS.find((x) => x.key === p.key);
+      if (!preset) return null;
+      const keywords = p.keywords.map((k) => k.trim()).filter(Boolean).slice(0, 20);
+      return { user_id: user.id, name: preset.name, keywords, note_hashtags: keywords.slice(0, 3), position: i };
+    })
+    .filter((r): r is NonNullable<typeof r> => !!r && r.keywords.length > 0);
+  if (rows.length) await supabase.from("categories").insert(rows);
+  await supabase.from("profiles").update({ onboarded: true }).eq("user_id", user.id);
+  const result = await collect({ userId: user.id });
+  return { delivered: result.delivered };
+}

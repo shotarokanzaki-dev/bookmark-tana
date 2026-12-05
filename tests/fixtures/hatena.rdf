@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rdf:RDF xmlns="http://purl.org/rss/1.0/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:hatena="http://www.hatena.ne.jp/info/xmlns#">
+  <channel rdf:about="https://b.hatena.ne.jp/q/PMF?mode=rss">
+    <title>「PMF」の検索結果 - はてなブックマーク</title>
+    <link>https://b.hatena.ne.jp/q/PMF</link>
+  </channel>
+  <item rdf:about="https://example.com/pmf-guide?utm_source=hatena">
+    <title>PMFを見極める &amp; 3つの指標</title>
+    <link>https://example.com/pmf-guide?utm_source=hatena</link>
+    <description><![CDATA[<p>シード期の<b>PMF</b>判断について</p>]]></description>
+    <dc:date>2026-12-04T09:12:00+09:00</dc:date>
+    <hatena:bookmarkcount>120</hatena:bookmarkcount>
+  </item>
+  <item rdf:about="https://www.blog.example.jp/entry/1">
+    <title>資金調達の振り返り</title>
+    <link>https://www.blog.example.jp/entry/1</link>
+    <description>初めての調達で学んだこと</description>
+    <dc:date>2026-12-03T22:00:00+09:00</dc:date>
+  </item>
+  <item rdf:about="javascript:alert(1)">
+    <title>bad</title>
+    <link>javascript:alert(1)</link>
+  </item>
+</rdf:RDF>

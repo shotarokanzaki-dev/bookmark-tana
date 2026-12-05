@@ -1,0 +1,5 @@
+{"resultCount":3,"results":[
+ {"wrapperType":"podcastEpisode","kind":"podcast-episode","trackName":"#120 PMFの手前で","collectionName":"スタートアップ放送局","trackViewUrl":"https://podcasts.apple.com/jp/podcast/x/id1?i=1000","episodeUrl":"https://cdn.example.com/120.mp3","releaseDate":"2026-12-04T03:00:00Z","trackTimeMillis":2460000,"shortDescription":"PMFの手前でやるべきこと","description":"長い説明"},
+ {"wrapperType":"podcastEpisode","trackName":"雑談回","collectionName":"雑談ラジオ","trackViewUrl":"https://podcasts.apple.com/jp/podcast/y/id2?i=2000","releaseDate":"2026-11-01T03:00:00Z","trackTimeMillis":600000},
+ {"wrapperType":"track","kind":"podcast","collectionName":"番組そのもの"}
+]}
